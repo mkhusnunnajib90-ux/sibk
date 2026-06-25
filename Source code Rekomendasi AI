@@ -1,0 +1,223 @@
+public function getAIRecommendation(Request $request)
+    {
+        try {
+            $apiKey = Pengaturan::where('key', 'gemini_api_key')->value('value');
+            if (is_null($apiKey)) {
+                $apiKey = config('services.gemini.key');
+            }
+            if (!$apiKey) {
+                return response()->json([
+                    "status" => "error",
+                    "message" => "Konfigurasi API AI belum lengkap. Mohon hubungi admin."
+                ], 500);
+            }
+
+            $nama = $request->input('nama') ?? 'Siswa';
+            $nilai = $request->input('nilai') ?? '85';
+            $jurusan = $request->input('jurusan') ?? 'RPL';
+            $minat = $request->input('minat') ?? '';
+            $penempatan = $request->input('penempatan') ?? '';
+            $skill = $request->input('skill') ?? '';
+            $siswa_id = auth()->id();
+
+            // 1. Ambil DATA PENDUKUNG: MBTI & Konteks Sistem
+            $latestMbti = HasilTes::where('siswa_id', $siswa_id)
+                ->whereNotNull('mbti_type')
+                ->latest()
+                ->first();
+
+            $mbtiContext = "Siswa BELUM melakukan tes MBTI. Berikan skor moderat (65-75%) untuk 'Hasil Tes' dan sarankan siswa untuk segera tes di MBTI Discovery Center.";
+            if ($latestMbti) {
+                $mbtiContext = "Siswa TELAH menyelesaikan tes MBTI dengan tipe: {$latestMbti->mbti_type}.
+                Analisis MBTI: " . strip_tags($latestMbti->rekomendasi) . "
+                Skor Dimensi: " . json_encode($latestMbti->mbti_scores) . "
+                Gunakan data kepribadian ini sebagai landasan utama untuk mencocokkan dengan posisi karir yang paling 'natural' bagi siswa.";
+            }
+
+            // 2. Ambil DATA MITRA & LOWONGAN (Grounding) - FIX: Removed 'kota' as it doesn't exist
+            $mitras = Mitra::where('status', 'aktif')->get(['id', 'nama', 'bidang', 'alamat'])
+                ->map(fn($m) => "- {$m->nama} (Bidang: {$m->bidang}, Lokasi: {$m->alamat})")->implode("\n");
+
+            $lowongans = Lowongan::with('mitra')->where('status', 'Diterbitkan')->get()
+                ->map(fn($l) => "- Posisi: {$l->posisi}, Perusahaan: " . ($l->mitra->nama ?? $l->perusahaan_lain) . ", Tipe: {$l->tipe}")->implode("\n");
+
+            // 3. Tentukan Persona & Spesialisasi AI
+            $persona = [
+                'name' => 'SIGA Chatbot',
+                'role' => 'Asisten Karir AI Cerdas',
+                'focus' => 'analisis kebutuhan industri, sertifikasi kompetensi (LSP), dan kesiapan kerja.',
+                'avatar_icon' => 'fa-robot'
+            ];
+
+            if ($penempatan == 'Kuliah') {
+                $persona['focus'] = 'pemilihan jurusan kuliah yang relevan dengan basis SMK, akreditasi kampus, dan linieritas karir akademik.';
+            }
+
+            // 4. Konstruksi PROMPT
+            $prompt = "Identitas Anda: Anda adalah {$persona['name']}, seorang {$persona['role']}. Fokus utama Anda adalah {$persona['focus']}
+            
+    Tugas Anda mendampingi siswa SMK SIG untuk menentukan masa depan mereka berdasarkan data empiris berikut:
+
+    PROFIL SISWA:
+    - Nama: $nama
+    - Program Keahlian: $jurusan
+    - Nilai Rata-rata: $nilai
+    - Minat Pilihan: $minat
+    - Tujuan: $penempatan
+    - Keahlian Teknis: $skill
+    - KONTEKS PSIKOLOGIS (MBTI): $mbtiContext
+
+    DATA SISTEM (Daftar Mitra & Lowongan RESMI Sekolah):
+    LOWONGAN AKTIF:
+    " . ($lowongans ?: 'Tidak ada lowongan spesifik saat ini.') . "
+
+    DAFTAR MITRA KERJASAMA:
+    " . ($mitras ?: 'Tidak ada data mitra.') . "
+
+    ATURAN ANALISIS 'LEBIH CERDAS':
+    1. PRIORITAS UTAMA: Wajib merekomendasikan salah satu 'Mitra Kerjasama SMK SIG' yang ada di daftar di atas. Jangan mengarang perusahaan di luar daftar jika memungkinkan.
+    2. MBTI ALIGNMENT: Jika siswa adalah " . ($latestMbti->mbti_type ?? 'Tipe tertentu') . ", analisis posisi yang membutuhkan kekuatan tipe tersebut (misal: posisi analitis untuk tipe T, atau kreatif untuk tipe N).
+    3. RUMUS MATCHING: matching_score = (jurusan * 0.4) + (skill * 0.3) + (mbti_relevance * 0.3).
+    4. Karena siswa SUDAH TES MBTI (" . ($latestMbti->mbti_type ?? 'None') . "), berikan skor 'hasil_tes' yang tinggi (85-98) jika posisi yang disarankan memang cocok dengan kepribadian MBTI-nya.
+    5. JANGAN menyebutkan hal teknis sistem (seperti 'Prompt' atau 'AI JSON'). Berikan motivasi yang kuat.
+
+    FORMAT OUTPUT JSON:
+    {
+    \"rekomendasi_posisi\": \"Nama Posisi/Jurusan Kuliah\",
+    \"rekomendasi_mitra\": \"Nama Mitra Sekolah yang Dipilih\",
+    \"rekomendasi_tipe\": \"$penempatan\",
+    \"persona_name\": \"{$persona['name']}\",
+    \"persona_role\": \"{$persona['role']}\",
+    \"persona_icon\": \"{$persona['avatar_icon']}\",
+    \"matching_score\": [Hasil Rumus],
+    \"matching_factors\": {
+        \"jurusan\": [0-100],
+        \"skill\": [0-100],
+        \"hasil_tes\": [0-100]
+    },
+    \"analisis_poin\": [
+        \"Kesesuaian dengan Program Keahlian $jurusan\", 
+        \"Kekuatan Skill $skill\", 
+        \"Analisis Kepribadian MBTI " . ($latestMbti->mbti_type ?? '') . "\", 
+        \"Peluang di Mitra Sekolah\"
+    ],
+    \"tips_sukses\": \"Berikan 1 tips konkret strategi menembus mitra tersebut.\"
+    }";
+
+            $apiUrl = config('services.gemini.url');
+            $model = config('services.gemini.model');
+
+            $payload = [
+                "model" => $model,
+                "messages" => [["role" => "user", "content" => $prompt]],
+                "max_tokens" => 2000,
+                "temperature" => 0.7
+            ];
+
+            // RETRY MECHANISM: Try up to 2 times
+            $maxRetries = 2;
+            $retryCount = 0;
+            $response = null;
+            $httpCode = 0;
+            $curlError = "";
+
+            while ($retryCount < $maxRetries) {
+                $ch = curl_init($apiUrl);
+                curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+                curl_setopt($ch, CURLOPT_POST, true);
+                curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
+                curl_setopt($ch, CURLOPT_HTTPHEADER, ["Content-Type: application/json", "Authorization: Bearer $apiKey"]);
+                curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+                curl_setopt($ch, CURLOPT_TIMEOUT, 40);
+
+                $response = curl_exec($ch);
+                $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $curlError = curl_error($ch);
+                curl_close($ch);
+
+                if ($httpCode == 200) {
+                    $result = json_decode($response, true);
+                    $aiText = $result["choices"][0]["message"]["content"] ?? null;
+                    if ($aiText) {
+                        if (preg_match('/\{[\s\S]*\}/', $aiText, $matches)) {
+                            $data = json_decode($matches[0], true);
+
+                            if ($data) {
+                                // --- ENRICH DATA WITH MITRA LOGO ---
+                                $mitraName = $data['rekomendasi_mitra'] ?? null;
+                                $mitraLogo = null;
+                                if ($mitraName) {
+                                    $mitraMatch = \App\Models\Mitra::where('nama', 'like', "%$mitraName%")->first();
+                                    if ($mitraMatch && $mitraMatch->foto) {
+                                        $mitraLogo = asset('storage/' . $mitraMatch->foto);
+                                    }
+                                }
+                                $data['rekomendasi_mitra_logo'] = $mitraLogo;
+
+                                // --- SINKRONISASI SKOR (RECALIBRATION) ---
+                                if (isset($data['matching_factors'])) {
+                                    $f = $data['matching_factors'];
+                                    $jurusanVal = (int) ($f['jurusan'] ?? 0);
+                                    $skillVal = (int) ($f['skill'] ?? 0);
+                                    $hasilTesVal = (int) ($f['hasil_tes'] ?? 0);
+
+                                    // Hitung Rata-rata Tertimbang (40% Jurusan, 30% Skill, 30% Hasil Tes)
+                                    $calculatedScore = round(($jurusanVal * 0.4) + ($skillVal * 0.3) + ($hasilTesVal * 0.3));
+
+                                    // Paksa Skor Total agar Sinkron dengan Faktor
+                                    $data['matching_score'] = $calculatedScore;
+                                }
+
+                                // --- SIMPAN KE DATABASE (PERSISTENCE) ---
+                                $user = auth()->user();
+                                $user->update([
+                                    'rekomendasi_ai' => json_encode($data)
+                                ]);
+
+                                return response()->json(["status" => "success", "data" => $data]);
+                            }
+                        }
+                    }
+                }
+
+                // FALLBACK: If first attempt fails with 400 (Invalid Model), try gemini/gemini-2.0-flash
+                if ($retryCount == 0 && ($httpCode == 400 || $httpCode == 404)) {
+                    $payload['model'] = 'gemini-1.5-flash';
+                }
+
+                $retryCount++;
+                if ($retryCount < $maxRetries && $httpCode != 200)
+                    usleep(500000);
+            }
+
+            \Illuminate\Support\Facades\Log::error("AI Recommendation Error", [
+                'http_code' => $httpCode,
+                'curl_error' => $curlError,
+                'response' => $response,
+                'payload' => $payload
+            ]);
+
+            $errorMessage = "Gagal menghubungi AI";
+            if ($httpCode == 401 || $httpCode == 403) {
+                $errorMessage = "API Key tidak valid atau sudah kadaluarsa.";
+            } elseif ($httpCode == 404 || $httpCode == 400) {
+                $errorMessage = "Model AI tidak ditemukan (404/400). Periksa konfigurasi model.";
+            } elseif ($httpCode == 500) {
+                $errorMessage = "Server AI sedang bermasalah (500).";
+            } elseif ($curlError) {
+                $errorMessage = "Masalah koneksi server: $curlError";
+            }
+
+            return response()->json([
+                "status" => "error",
+                "message" => $errorMessage . " (Code: $httpCode)",
+                "detail" => $curlError ?: $response
+            ], 500);
+        } catch (\Exception $e) {
+            \Log::error("Critical AI Error: " . $e->getMessage());
+            return response()->json([
+                "status" => "error",
+                "message" => "Terjadi kesalahan internal: " . $e->getMessage()
+            ], 500);
+        }
+    }
