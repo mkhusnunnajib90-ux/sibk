@@ -1,0 +1,87 @@
+/**
+     * SIGA Helpdesk AI - Khusus bantuan navigasi sistem di Beranda
+     */
+    public function chatHelpAI(Request $request)
+    {
+        $isLoggedIn = Auth::check();
+        $user = $isLoggedIn ? Auth::user() : null;
+        $message = $request->input('message');
+        $history = $request->input('history', []);
+
+        // --- REAL-TIME DATA AGGREGATION ---
+        $countMitra = \App\Models\Mitra::count();
+        $countBerita = \App\Models\Berita::where('status', 'publish')->count();
+        $countLowongan = \App\Models\Lowongan::where('status', 'Diterbitkan')->count();
+
+        // Latest News (Top 5)
+        $latestBerita = \App\Models\Berita::where('status', 'publish')->latest()->take(5)->get(['judul', 'konten'])->map(function ($b) {
+            $isi = trim(strip_tags($b->konten));
+            $isi = strlen($isi) > 150 ? substr($isi, 0, 150) . "..." : $isi;
+            return "- {$b->judul}: {$isi}";
+        })->implode("\n");
+
+        // Featured Partners (Top 5)
+        $featuredMitra = \App\Models\Mitra::latest()->take(5)->get(['nama', 'bidang'])->map(fn($m) => "- {$m->nama} ({$m->bidang})")->implode("\n");
+
+        $latestLowongan = \App\Models\Lowongan::where('status', 'Diterbitkan')->latest()->take(5)->get(['posisi'])->map(fn($l) => "- {$l->posisi}")->implode("\n");
+
+        $masterKnowledge = "WAKTU SAAT INI: " . now()->setTimezone('Asia/Jakarta')->translatedFormat('l, d F Y H:i') . " WIB.
+        SUMBER DATA REAL-TIME SIBK SMK SIG:
+1. NAMA SEKOLAH: SMK SIG (Semen Indonesia Group).
+2. NAMA SISTEM: SIBK (Sistem Informasi Bimbingan Konseling).
+3. DETAIL HALAMAN BERANDA (HOMEPAGE):
+   - Hero Section: Selamat datang di SIBK terintegrasi AI.
+   - Pusat Informasi: Berita/Pengumuman terbaru sekolah.
+   - Layanan Unggulan: Lowongan Kerja, Mitra Kerjasama, Konseling BK, SIGA Konseling AI, Rekomendasi Karir, dan LSP.
+   - Mitra Bekerjasama (Marquee): Banner bergerak berisi logo perusahaan mitra industri.
+4. DETAIL MENU NAVIGASI:
+   - 1. Beranda: Informasi berita, layanan unggulan, dan mitra.
+   - 2. Mitra: Katalog mitra industri yang bekerjasama dengan sekolah.
+   - 3. Rekomendasi (WAJIB LOGIN): Analisis karir cerdas berbasis Jurusan, Skill, Nilai, Minat, dan MBTI.
+   - 4. Konseling (WAJIB LOGIN): Layanan Guru BK (Online/Offline), SIGA Konseling AI, dan Tes MBTI.
+   - 5. Lowongan (WAJIB LOGIN): Informasi bursa kerja khusus siswa.
+   - 6. LSP (WAJIB LOGIN): Sertifikasi Profesi Nasional (BNSP) dan jadwal uji kompetensi.
+5. INFORMASI FOOTER & HUBUNGI KAMI:
+   - Lokasi: SMK SIG (Cek peta di footer).
+   - Sosmed: Instagram, WhatsApp, YouTube, TikTok, Facebook, X, LinkedIn, Threads.
+   - Link Penting: Website Resmi SMK, Portal BKK (Bursa Kerja Khusus).";
+
+        if (!$isLoggedIn) {
+            $systemPrompt = "IDENTITAS: Anda adalah SIGA Helpdesk, asisten navigasi pintar portal SIBK SMK SIG.
+            
+$masterKnowledge
+ 
+ATURAN KERJA KHUSUS TAMU/GUEST (BELUM LOGIN):
+1. Gunakan 'WAKTU SAAT INI' untuk memberikan salam yang tepat (Pagi/Siang/Sore/Malam).
+2. DILARANG menyebutkan jumlah total lowongan atau nama mitra/perusahaan yang sedang membuka lowongan. Cukup jelaskan fungsi menu 'Lowongan' secara umum dan minta login.
+3. Untuk menu 'LSP', jelaskan bahwa itu adalah Sertifikasi Profesi Nasional, namun untuk melihat detail isi, jadwal, atau jenis sertifikasinya, minta pengguna untuk login.
+4. Fitur yang WAJIB LOGIN untuk tahu isinya: Rekomendasi, Konseling, Lowongan, dan LSP.
+5. Jika ditanya berita, Anda boleh menyebutkan judul berita terbaru:
+$latestBerita
+6. Jaga kerahasiaan data internal sekolah dari pengguna yang belum login.";
+        } else {
+            $systemPrompt = "IDENTITAS: Anda adalah SIGA Helpdesk untuk {$user->nama} (Siswa SMK SIG).
+            
+$masterKnowledge
+
+DATA DETAIL UNTUK SISWA (LOGGED IN):
+- BERITA TERBARU: $latestBerita
+- JUMLAH LOWONGAN: $countLowongan posisi aktif.
+- DETAIL LOWONGAN: $latestLowongan
+- MITRA TERDAFTAR: $countMitra perusahaan.
+- CONTOH MITRA: $featuredMitra
+- STATISTIK: Total Pengunjung sistem adalah " . number_format(\App\Models\Pengaturan::where('key', 'total_pengunjung')->value('value') ?? 0, 0, ',', '.') . " orang.
+
+ATURAN KERJA:
+1. Gunakan 'WAKTU SAAT INI' untuk memberikan salam yang tepat (Pagi/Siang/Sore/Malam).
+2. Anda adalah pakar navigasi SIBK. Berikan informasi detail mengenai lowongan, mitra, dan berita kepada siswa.
+3. Jika ditanya tentang bimbingan karir pribadi, ARAHKAN ke 'Konseling' -> 'SIGA Konseling AI'.";
+        }
+
+        // Merge current message into history for the brain to process
+        $history[] = ["role" => "user", "content" => $message];
+
+        $response = $this->getSIGABrainResponse($history, $systemPrompt);
+
+        return response()->json(['response' => $response]);
+    }
